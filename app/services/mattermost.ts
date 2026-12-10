@@ -231,6 +231,15 @@ export class MattermostService {
     }
   }
 
+  // Mattermost skips link previews for posts that have an attachments prop,
+  // even an empty one.
+  public async sendMessageWithoutPreview(
+    channelId: string,
+    message: string,
+  ): Promise<string | undefined> {
+    return this.sendMessageWithAttachments(channelId, message, []);
+  }
+
   public async sendMessageToRoom(
     roomName: string,
     message: string,
@@ -392,7 +401,7 @@ export class MattermostService {
         this.myId,
         userId,
       ]);
-      await this.sendMessage(channel.id, message);
+      await this.sendMessageWithoutPreview(channel.id, message);
     } catch (error) {
       logger.error(`Failed to send direct message to ${userId}:`, error);
       throw error;
