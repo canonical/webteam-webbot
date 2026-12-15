@@ -50,7 +50,7 @@ bun run build
 - `POST /webhooks/explain`: /explain command
 - `POST /webhooks/dir`: /directory command
 - `POST /webhooks/meet`: /meet command
-- `POST /webhooks/dead-links`: Link checker report. Direct messages the page owner listed in each page's copydoc, and posts the copydocs without a findable owner to the given room (see below)
+- `POST /webhooks/dead-links`: Link checker report. Direct messages the page owner listed in each page's copydoc, and posts to the given room who was messaged about which pages and links, and the copydocs without a findable owner (see below)
 
 These endpoints are also available under `/hubot` for backwards compatibility
 
@@ -82,6 +82,8 @@ Optional body fields:
 - `omitted_pages` / `omitted_links` (integers) tell the bot how much the sender left out to keep the request under the 100 kB body limit
 - `fetch_failed` (boolean, on a page) says the page could not be fetched, so `copydoc_url` is `null` because it is unknown rather than missing. Such pages are reported in `room` with that reason
 - `widespread_links` (array of `{ "url", "result", "page_count" }`, at most 100) are links broken on so many pages (a footer link, for example) that listing them per page would drown the real findings. They are posted once in `room` and are never part of an owner's DM
+
+`room` also gets a list of the owners who were sent a DM, with the pages and broken links each was told about (as `username` in backticks, so nobody is pinged). The bot's posts carry an empty `attachments` prop, which makes Mattermost skip link previews.
 
 Copydocs whose owner could not be found or matched (a folder instead of a document, an unreadable doc, no owner row, a deactivated or bot account, no or several Mattermost matches) are listed in `room`, together with the widespread links. This also happens when DMs are off. When DMs are off, nobody is messaged and nothing is said about who would have been.
 

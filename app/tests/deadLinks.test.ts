@@ -74,7 +74,24 @@ describe("processDeadLinks", () => {
     expect(dms[0]!.message).toContain("https://ubuntu.com/b");
     expect(result.sent).toEqual([{ username: "jane doe", pages: 2, links: 2 }]);
     expect(result.unresolved).toEqual([]);
-    expect(rooms).toHaveLength(0);
+  });
+
+  test("tells the channel which owner was messaged about which pages and links", async () => {
+    const { deps, rooms } = makeDeps();
+    await processDeadLinks(
+      payload([
+        page("https://ubuntu.com/a", DOC_A),
+        page("https://ubuntu.com/b", DOC_B),
+      ]),
+      deps,
+    );
+
+    expect(rooms).toHaveLength(1);
+    const message = rooms[0]!.message;
+    expect(message).toContain("sent direct messages");
+    expect(message).toContain("`jane doe`");
+    expect(message).toContain("  - https://ubuntu.com/a\n    - ");
+    expect(message).toContain("https://ubuntu.com/b");
   });
 
   test("prefers the email over the name", async () => {
@@ -521,7 +538,7 @@ describe("processDeadLinks delivery failures", () => {
   test("is not a failure when there was nothing for the channel", async () => {
     const { deps } = makeDeps({ sendToRoom: failing });
     const result = await processDeadLinks(
-      payload([page("https://ubuntu.com/a", DOC_A)]),
+      { ...payload([page("https://ubuntu.com/a", DOC_A)]), dry_run: true },
       deps,
     );
     expect(result.delivery_failed).toBe(false);

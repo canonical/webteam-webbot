@@ -93,6 +93,7 @@ const MAX_LINKS_PER_PAGE = 20;
 const MAX_PAGES_PER_DM = 10;
 const MAX_UNRESOLVED_IN_ROOM = 30;
 const MAX_WIDESPREAD_IN_ROOM = 20;
+const MAX_NOTIFIED_IN_ROOM = 30;
 // Mattermost refuses posts over 16,383 characters (its MaxPostSize setting);
 // stay below that so a longer report becomes several posts, not a failure.
 const MAX_POST_LENGTH = 15_000;
@@ -310,9 +311,16 @@ function buildDirectMessages(
   return splitMessage(blocks);
 }
 
-// The channel messages name copydocs and widespread links, not owners, so they
-// do not depend on who would have been messaged.
+interface NotifiedOwner {
+  username: string;
+  pages: PageReport[];
+}
+
+// The channel messages name who was messaged, which pages and links they were
+// told about, the copydocs nobody could be messaged for and the widespread
+// links.
 function buildRoomMessages(
+  notified: NotifiedOwner[],
   unresolved: UnresolvedCopydoc[],
   widespread: WidespreadLink[],
   payload: DeadLinksPayload,
@@ -321,9 +329,41 @@ function buildRoomMessages(
   const run = runUrl ? ` ([run](${plainUrl(runUrl)}))` : "";
   const blocks: string[] = [];
 
+  if (notified.length > 0) {
+    blocks.push(
+      `The link checker${run} sent direct messages to these page owners about the following pages and links:`,
+    );
+    for (const { username, pages } of notified.slice(0, MAX_NOTIFIED_IN_ROOM)) {
+      // Backticks, not an @mention: this lands in a public channel.
+      const lines = [`- \`${clean(username)}\``];
+      for (const page of pages.slice(0, MAX_PAGES_PER_DM)) {
+        lines.push(`  - ${plainUrl(page.page_url)}`);
+        for (const link of page.broken_links.slice(0, MAX_LINKS_PER_PAGE)) {
+          const result = link.result ? ` (${clean(link.result, 80)})` : "";
+          lines.push(`    - ${plainUrl(link.url)}${result}`);
+        }
+        const hiddenLinks = page.broken_links.length - MAX_LINKS_PER_PAGE;
+        if (hiddenLinks > 0) {
+          lines.push(`    - and ${hiddenLinks} more`);
+        }
+      }
+      const hiddenPages = pages.length - MAX_PAGES_PER_DM;
+      if (hiddenPages > 0) {
+        lines.push(`  - and ${hiddenPages} more pages`);
+      }
+      blocks.push(lines.join("\n"));
+    }
+    const hiddenOwners = notified.length - MAX_NOTIFIED_IN_ROOM;
+    if (hiddenOwners > 0) {
+      blocks.push(`and ${hiddenOwners} more page owners`);
+    }
+  }
+
   if (unresolved.length > 0) {
     blocks.push(
-      `The link checker${run} found broken links, but no page owner could be notified for these copydocs:`,
+      blocks.length > 0
+        ? "No page owner could be notified for these copydocs:"
+        : `The link checker${run} found broken links, but no page owner could be notified for these copydocs:`,
     );
     for (const item of unresolved.slice(0, MAX_UNRESOLVED_IN_ROOM)) {
       const copydoc = item.copydoc_url
@@ -342,7 +382,7 @@ function buildRoomMessages(
     // A link on this many pages is a shared template, not one page owner's
     // problem, so it is listed once here and left out of every DM.
     const lines = [
-      unresolved.length > 0
+      blocks.length > 0
         ? "These links are broken on many pages, so they are listed once here and not sent to page owners:"
         : `The link checker${run} found links that are broken on many pages (a shared footer or navigation, for example), so they are listed once here and not sent to page owners:`,
     ];
@@ -433,6 +473,7 @@ export async function processDeadLinks(
 
   // Step 2: send each owner their DM (several messages if it is long).
   const sent: DeadLinksResult["sent"] = [];
+  const notified: NotifiedOwner[] = [];
   const recipients = dryRun ? [] : [...byUser.values()];
   for (const { user, pages } of recipients) {
     try {
@@ -444,6 +485,7 @@ export async function processDeadLinks(
         pages: pages.length,
         links: pages.reduce((n, page) => n + page.broken_links.length, 0),
       });
+      notified.push({ username: user.username, pages });
     } catch (error) {
       logger.error(`Failed to DM ${user.username}`, error);
       // Backticks, not an @mention: this lands in a public channel.
@@ -455,13 +497,14 @@ export async function processDeadLinks(
     }
   }
 
-  // Step 3: tell the channel about everything that could not be delivered, and
-  // about the links that are broken on many pages.
-  const roomNeeded = unresolved.length > 0 || widespread.length > 0;
+  // Step 3: tell the channel who was messaged about what, everything that
+  // could not be delivered, and the links that are broken on many pages.
+  const roomNeeded =
+    notified.length > 0 || unresolved.length > 0 || widespread.length > 0;
   let roomNotified = false;
   if (roomNeeded) {
     try {
-      for (const message of buildRoomMessages(unresolved, widespread, payload)) {
+      for (const message of buildRoomMessages(notified, unresolved, widespread, payload)) {
         await deps.sendToRoom(payload.room, message);
       }
       roomNotified = true;

@@ -107,7 +107,7 @@ function buildDeps(mattermost: MattermostService): DeadLinksDeps {
       mattermost.sendDirectMessage(userId, message),
     sendToRoom: async (room, message) => {
       const channel = await mattermost.getChannelByName(room);
-      await mattermost.sendMessage(channel.id, message);
+      await mattermost.sendMessageWithoutPreview(channel.id, message);
     },
   };
 }
