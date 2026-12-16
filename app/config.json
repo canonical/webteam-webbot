@@ -46,5 +46,17 @@
   "dead_links": {
     "token": "",
     "send_direct_messages": false
+  },
+  "agents": {
+    "enabled": false,
+    "dry_run": true,
+    "github_app": {
+      "app_id": "",
+      "private_key": "",
+      "webhook_secret": ""
+    },
+    "openrouter": {
+      "api_key": ""
+    }
   }
 }

@@ -9,6 +9,7 @@ import { router as snapSelectionRouter } from "./snapSelection";
 import { router as sentryRouter } from "./sentry";
 import { router as siteReportRouter } from "./siteReport";
 import { router as deadLinksRouter } from "./deadLinks";
+import { router as githubAppRouter } from "./githubApp";
 
 const router = Router();
 
@@ -22,5 +23,6 @@ router.use(snapSelectionRouter);
 router.use(sentryRouter);
 router.use(siteReportRouter);
 router.use(deadLinksRouter);
+router.use(githubAppRouter);
 
 export { router as webhooksRouter };

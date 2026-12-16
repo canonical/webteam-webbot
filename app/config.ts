@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import type { AgentsConfig } from "./services/agents/config";
 
 export interface MattermostConfig {
   host: string;
@@ -61,6 +62,10 @@ export interface BotConfig {
 
   // A service account key that can read the copydocs (same fields as the key
   // file Google gives out).
+  // Multi-model pull request reviews, off unless agents.enabled is true.
+  // See services/agents/config.ts for every key.
+  agents?: AgentsConfig;
+
   google_docs?: {
     type: string;
     project_id: string;

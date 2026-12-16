@@ -50,6 +50,7 @@ bun run build
 - `POST /webhooks/explain`: /explain command
 - `POST /webhooks/dir`: /directory command
 - `POST /webhooks/meet`: /meet command
+- `POST /webhooks/github-app`: Events from the webbot GitHub App, for pull request reviews (see below)
 - `POST /webhooks/dead-links`: Link checker report. Direct messages the page owner listed in each page's copydoc, and posts to the given room who was messaged about which pages and links, and the copydocs without a findable owner (see below)
 
 These endpoints are also available under `/hubot` for backwards compatibility
@@ -98,6 +99,88 @@ Config keys (all optional, the endpoint answers 503 without a token):
 - `google_docs`: the service account key fields (`type`, `project_id`, `private_key`, `client_email`, `client_id`, `token_uri`) of an account that can read the copydocs, stored like `google_sheets`
 
 Run the tests with `bun test`.
+
+## Pull request reviews
+
+Webbot reviews pull requests with several models through [OpenRouter](https://openrouter.ai), as a GitHub App. It runs inside webbot: models read the diff and the changed files through the GitHub API, and nothing from the pull request is executed. Fixes are committed through the API, so the repository's own CI tests them.
+
+### Starting a review
+
+- **The menu.** On each new pull request (or when a draft is marked ready) webbot posts a comment with a checkbox for each preset and option. Tick a preset to start it.
+- **A comment.** `/webbot review` with a preset, models and options, for example:
+  - `/webbot review thorough`
+  - `/webbot review chain --fix-each --fix-all`
+  - `/webbot review opus gpt effort=low` (these models at once; add `sequential` for one after another)
+  - `/webbot help` lists the presets, models and options, and `/webbot menu` posts the menu again
+- **Mattermost.** `!review <pull request URL> [preset or models]`. Webbot answers in the thread. From Mattermost it only reviews: it cannot check the person's GitHub access, so it does not commit.
+- **Automatically.** A repository can start a preset on every new pull request from someone with write access, with a `.github/webbot.yml` on its default branch:
+
+  ```yaml
+  reviews:
+    menu: true      # post the menu (the default)
+    auto: quick     # start this preset (off by default)
+  ```
+
+Only people with write access to the repository can start reviews. A comment command starts with `/webbot` rather than an @ mention, so no GitHub user is pinged.
+
+### Presets and options
+
+| Preset | Models | How |
+| --- | --- | --- |
+| `quick` | sonnet | one model, low effort |
+| `thorough` | opus, gpt, grok | at once, then haiku merges them into one summary |
+| `chain` | sonnet → gpt → grok | one after another: each model reads the reviews before it, and the code as earlier steps left it |
+
+- `--fix-each` (chains only): commit each model's suggestions before the next model reviews.
+- `--fix-all`: commit every suggestion still open before handing back to the author.
+- `effort=low|medium|high`: how hard the models think.
+
+Each model posts its own review, with inline comments. A suggestion that covers whole changed lines comes as a GitHub suggestion, with a **Commit suggestion** button. One status comment says how far the review has got, and becomes the summary at the end: findings and cost per model, what was committed, and the suggestions that could not be committed and why. When the review ends, webbot messages the pull request author on Mattermost.
+
+### Limits
+
+- **Commits:** webbot only commits to a branch of the same repository, never to a fork or the default branch. It never commits to CI, deployment, lockfile or `.env` files. A suggestion is only applied if the text it replaces is in the file exactly once. The branch update is not forced, so if someone pushes during a review the commit fails rather than overwriting their work.
+- **Cost:** a review stops before the next model once it has cost `max_cost_usd_per_review`. It refuses diffs over `max_diff_chars`.
+- **Concurrency and restarts:** one review per pull request at a time, and `max_concurrent_reviews` in total. Reviews run in memory, so a restart drops the ones in flight.
+- **Prompt injection:** pull request content is treated as data. Models are told not to follow instructions in it, and what they return is checked before anything is posted or committed.
+
+### Setting it up
+
+1. **Create the GitHub App** (an organisation owner does this):
+   - Repository permissions:
+     - Contents: read and write
+     - Pull requests: read and write
+     - Issues: read and write (pull request conversation comments are issue comments)
+     - Metadata: read
+   - Events: Issue comment, Pull request.
+   - Webhook URL: `https://<webbot host>/webhooks/github-app`, with a webhook secret.
+   - Install it only on the repositories that should get reviews.
+2. **Get an OpenRouter API key** for the team account. The spend is in its dashboard, and each review reports its own cost.
+3. **Add an `agents` section** to the config. Reviews stay off until `enabled` is `true`, and in dry run (logging instead of posting, pushing or messaging) until `dry_run` is `false`:
+
+   ```json
+   "agents": {
+     "enabled": true,
+     "dry_run": true,
+     "github_app": {
+       "app_id": "123456",
+       "private_key": "-----BEGIN RSA PRIVATE KEY-----\n...",
+       "webhook_secret": "..."
+     },
+     "openrouter": { "api_key": "sk-or-..." },
+     "max_cost_usd_per_review": 3,
+     "github_to_mattermost": { "some-github-login": "mattermost.username" }
+   }
+   ```
+
+   Models, presets, the default preset, limits and the command prefix can all be changed: see `services/agents/config.ts`. Webbot finds a pull request author on Mattermost by the `@canonical.com` email on their commits. `github_to_mattermost` covers people whose commit email is private.
+
+To try a review locally, without the app, run this. It prints what would be posted and posts nothing:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) OPENROUTER_API_KEY=... \
+  bun run scripts/review-pr.ts https://github.com/canonical/<repo>/pull/<number> thorough
+```
 
 ## Adding New Commands
 

@@ -371,6 +371,25 @@ export class MattermostService {
     }
   }
 
+  // Returns null when no user has this username, like getUserByEmail.
+  public async getUserByUsername(
+    username: string,
+  ): Promise<UserProfile | null> {
+    if (!this.accessToken) {
+      throw new Error("Mattermost not configured");
+    }
+
+    try {
+      return await this.client.getUserByUsername(username);
+    } catch (error) {
+      if ((error as { status_code?: number }).status_code === 404) {
+        return null;
+      }
+      logger.error(`Failed to look up user ${username}:`, error);
+      throw error;
+    }
+  }
+
   // Mattermost matches the term loosely (prefixes of the username, name and
   // nickname), so callers must still check that a result is really the person.
   public async searchUsers(term: string): Promise<UserProfile[]> {
