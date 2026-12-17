@@ -1,6 +1,7 @@
 import { logger } from "../utils/logger";
 import { MattermostService, MessageEvent } from "./mattermost";
-import { botCommands } from "../commands";
+import { botCommands, runSkillCommand } from "../commands";
+import { getSkillsService } from "./agents";
 import { Post } from "@mattermost/types/posts";
 
 export interface ChatCommandContext {
@@ -82,24 +83,35 @@ export class ChatCommandService {
           message += `  Usage: \`${COMMAND_PREFIX}${cmd.usage}\`\n`;
         }
       });
+      // Skills bring their own commands, loaded from the skills repository.
+      const skills = getSkillsService()?.commands() ?? [];
+      if (skills.length) {
+        message += `\n**Skills:**\n`;
+        skills.forEach((skill) => {
+          message += `• \`${COMMAND_PREFIX}${skill.command}\` - ${skill.description}\n`;
+          message += `  Usage: \`${COMMAND_PREFIX}${skill.usage}\`\n`;
+        });
+      }
       await this.mattermostService.sendMessage(post.channel_id, message);
     }
 
     const command = this.commands.get(commandName);
+    const context: ChatCommandContext = {
+      mattermostService: this.mattermostService,
+      channelId: post.channel_id,
+      userId: post.user_id,
+      args,
+      rootId: post.root_id,
+      post,
+    };
     if (!command) {
+      if (commandName !== "help") {
+        await runSkillCommand(commandName, context);
+      }
       return;
     }
 
     try {
-      const context: ChatCommandContext = {
-        mattermostService: this.mattermostService,
-        channelId: post.channel_id,
-        userId: post.user_id,
-        args,
-        rootId: post.root_id,
-        post,
-      };
-
       await command.handler(context);
     } catch (error) {
       logger.error(

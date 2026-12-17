@@ -57,6 +57,28 @@
     },
     "openrouter": {
       "api_key": ""
-    }
+    },
+    "graph": {
+      "repo": "",
+      "path": "data"
+    },
+    "skills": {
+      "repo": ""
+    },
+    "worker": {
+      "url": "",
+      "secret": "",
+      "callback_url": ""
+    },
+    "jira": {
+      "site": "",
+      "email": "",
+      "api_token": "",
+      "webhook_token": ""
+    },
+    "admins": [],
+    "audit_channel_id": "",
+    "max_daily_cost_usd": 25,
+    "approval_hours": 72
   }
 }

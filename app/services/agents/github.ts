@@ -89,15 +89,34 @@ export interface GitHubClient {
     content: "eyes" | "+1" | "confused",
   ): Promise<void>;
   // Commits the new contents of these files on top of `parentSha` and moves
-  // the branch to it, failing if the branch has moved since.
+  // the branch to it, failing if the branch has moved since. A null content
+  // deletes the file.
   commitFiles(
     owner: string,
     repo: string,
     branch: string,
     parentSha: string,
-    files: Record<string, string>,
+    files: Record<string, string | null>,
     message: string,
   ): Promise<string>;
+  getRepo(owner: string, repo: string): Promise<RepoInfo>;
+  // Paths of every file at `ref`.
+  listTree(owner: string, repo: string, ref: string): Promise<string[]>;
+  // The commit a branch points at, or null if there is no such branch.
+  getBranchSha(owner: string, repo: string, branch: string): Promise<string | null>;
+  createBranch(owner: string, repo: string, branch: string, sha: string): Promise<void>;
+  createPull(
+    owner: string,
+    repo: string,
+    pull: { title: string; body: string; head: string; base: string; draft: boolean },
+  ): Promise<{ number: number; html_url: string }>;
+}
+
+export interface RepoInfo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  archived: boolean;
 }
 
 export function appJwt(appId: string, privateKey: string, now = Date.now()) {
@@ -191,6 +210,19 @@ export class GitHubApp {
 
   client(installationId: number): GitHubClient {
     return new RestClient(() => this.token(installationId));
+  }
+
+  // A short-lived token that can only read one repository's contents, for
+  // a worker to clone it with. Workers never get a token that can write.
+  async readOnlyToken(installationId: number, repo: string): Promise<string> {
+    const jwt = appJwt(this.appId, this.privateKey);
+    const result = await call<{ token: string }>(
+      jwt,
+      "POST",
+      `/app/installations/${installationId}/access_tokens`,
+      { repositories: [repo], permissions: { contents: "read", metadata: "read" } },
+    );
+    return result.token;
   }
 }
 
@@ -356,7 +388,7 @@ class RestClient implements GitHubClient {
     repo: string,
     branch: string,
     parentSha: string,
-    files: Record<string, string>,
+    files: Record<string, string | null>,
     message: string,
   ) {
     const base = `/repos/${owner}/${repo}/git`;
@@ -372,12 +404,11 @@ class RestClient implements GitHubClient {
 
     const newTree = await this.request<{ sha: string }>("POST", `${base}/trees`, {
       base_tree: parent.tree.sha,
-      tree: Object.entries(files).map(([path, content]) => ({
-        path,
-        mode: modes.get(path) ?? "100644",
-        type: "blob",
-        content,
-      })),
+      tree: Object.entries(files).map(([path, content]) =>
+        content === null
+          ? { path, mode: modes.get(path) ?? "100644", type: "blob", sha: null }
+          : { path, mode: modes.get(path) ?? "100644", type: "blob", content },
+      ),
     });
     const commit = await this.request<{ sha: string }>("POST", `${base}/commits`, {
       message,
@@ -391,5 +422,57 @@ class RestClient implements GitHubClient {
       force: false,
     });
     return commit.sha;
+  }
+
+  getRepo(owner: string, repo: string) {
+    return this.request<RepoInfo>("GET", `/repos/${owner}/${repo}`);
+  }
+
+  async listTree(owner: string, repo: string, ref: string) {
+    const tree = await this.request<{
+      tree: { path: string; type: string }[];
+      truncated: boolean;
+    }>("GET", `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+    if (tree.truncated) {
+      throw new Error(`${owner}/${repo} has too many files to list in one go`);
+    }
+    return tree.tree.filter((e) => e.type === "blob").map((e) => e.path);
+  }
+
+  async getBranchSha(owner: string, repo: string, branch: string) {
+    try {
+      const ref = await this.request<{ object: { sha: string } }>(
+        "GET",
+        `/repos/${owner}/${repo}/git/ref/heads/${branch
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`,
+      );
+      return ref.object.sha;
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async createBranch(owner: string, repo: string, branch: string, sha: string) {
+    await this.request("POST", `/repos/${owner}/${repo}/git/refs`, {
+      ref: `refs/heads/${branch}`,
+      sha,
+    });
+  }
+
+  createPull(
+    owner: string,
+    repo: string,
+    pull: { title: string; body: string; head: string; base: string; draft: boolean },
+  ) {
+    return this.request<{ number: number; html_url: string }>(
+      "POST",
+      `/repos/${owner}/${repo}/pulls`,
+      pull,
+    );
   }
 }

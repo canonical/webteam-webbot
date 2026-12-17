@@ -51,6 +51,8 @@ bun run build
 - `POST /webhooks/dir`: /directory command
 - `POST /webhooks/meet`: /meet command
 - `POST /webhooks/github-app`: Events from the webbot GitHub App, for pull request reviews (see below)
+- `POST /webhooks/jira`: Jira automations starting a skill, with the `X-Webbot-Token` header (see below)
+- `POST /webhooks/agent-jobs`: The agents' worker saying a job ended, signed with the shared secret
 - `POST /webhooks/dead-links`: Link checker report. Direct messages the page owner listed in each page's copydoc, and posts to the given room who was messaged about which pages and links, and the copydocs without a findable owner (see below)
 
 These endpoints are also available under `/hubot` for backwards compatibility
@@ -181,6 +183,79 @@ To try a review locally, without the app, run this. It prints what would be post
 GITHUB_TOKEN=$(gh auth token) OPENROUTER_API_KEY=... \
   bun run scripts/review-pr.ts https://github.com/canonical/<repo>/pull/<number> thorough
 ```
+
+## Skills: from a ticket to a draft PR
+
+Skills are folders in a skills repository (web-eng-skills): the `SKILL.md` people use with their own agent, and a `skill.yaml` that says how webbot runs it. A skill either changes code (`kind: change`) or answers (`kind: answer`).
+
+### Running one
+
+- **Mattermost:** each skill brings its own command, e.g. `!ticket-pr WD-12345` or `!find-repo WD-12345`. Add `repo=canonical/ubuntu.com` to choose the repository yourself. `!help` lists them.
+- **Jira automation:** a "Send web request" action:
+  - URL `https://<webbot host>/webhooks/jira`, method POST
+  - Header `X-Webbot-Token` set to `agents.jira.webhook_token`
+  - Body, as custom data: `{"skill": "create-ticket-pr", "issue": "{{issue.key}}", "requester": "{{initiator.accountId}}"}`
+
+  Webbot messages the person who triggered it, found by their Jira email or `jira_to_mattermost`.
+
+### What happens
+
+1. Webbot reads the ticket, and stops on what create-ticket-pr's intake stops on: vulnerability reports, restricted security levels, epics, done or blocked tickets, design and copy work, and tickets assigned to someone else.
+2. It picks the repository with the graph from webteam-agents' indexer: links, hostnames, paths, package and macro names in the ticket. When two repositories are close, a cheap model picks between them; when nothing fits, it says so and asks for `repo=`.
+3. A worker clones the repository with a read-only token, and the skill's model makes the change in a sandbox. It can only run the checks the skill allows, without network, and it can't commit or push.
+4. The requester gets a direct message with everything to approve: the summary, the diff, the checks the worker reran, the commit message, the PR text, and where it will go. Changes to CI, deployment and dependency files are flagged and left out unless approved with `--include-protected`.
+5. `!approve <job>` makes a new `<ticket>-<slug>` branch from the commit the change was made on, commits it through the API, opens a **draft** PR, and can start a review preset on it. `!reject <job>` drops it. Only the requester can approve, and a change expires after `approval_hours`.
+
+### Oversight
+
+- `!agents` shows what's running, the day's spend and what's loaded. `!agents pause` stops new reviews and skills; anyone can pause, and only `admins` can `!agents resume` or `!agents reload`.
+- `max_daily_cost_usd` caps model spend across reviews and skills. Each skill also has its own step, time and cost limits.
+- `audit_channel_id` gets a line for every job, approval and review.
+- Webbot never changes Jira tickets, merges, or pushes to a default branch.
+
+### Adding a skill
+
+```bash
+bun run new-skill tidy-links --dir ../web-eng-skills/general --kind change --summary "Tidy broken links" --mattermost tidy
+bun run check-skills ../web-eng-skills
+```
+
+The first writes `SKILL.md`, `skill.yaml`, `README.md` and `worker.md` (or `answer.md`) to fill in. The second checks every `skill.yaml`: names, triggers that clash with each other or with webbot's commands, files that don't exist, models and presets webbot doesn't have, and limits. Webbot reloads skills every `refresh_minutes`, or on `!agents reload`.
+
+### Setting it up
+
+Add these to the `agents` section. Each part is optional: without `worker`, only answer skills run; without `graph`, people choose the repository with `repo=`.
+
+```json
+"graph": { "repo": "canonical/webteam-agents", "path": "data" },
+"skills": { "repo": "canonical/web-eng-skills" },
+"worker": {
+  "url": "http://<worker host>:8090",
+  "secret": "...",
+  "callback_url": "https://<webbot host>/webhooks/agent-jobs"
+},
+"jira": {
+  "site": "https://<site>.atlassian.net",
+  "email": "<service account email>",
+  "api_token": "...",
+  "webhook_token": "..."
+},
+"admins": ["mattermost.username"],
+"audit_channel_id": "<channel id>",
+"max_daily_cost_usd": 25
+```
+
+`graph` and `skills` can be local folders instead, with `"dir": "../webteam-agents/data"`. The GitHub App needs read access to both repositories, and to the repositories skills work on. The worker is in webteam-agents.
+
+To try a skill on this machine, with no Mattermost, Jira or GitHub, start a worker from webteam-agents (see its README) and run:
+
+```bash
+WEBBOT_WORKER_SECRET=... bun run scripts/trial-skill.ts \
+  --graph ../../webteam-agents/data --skills ../../web-eng-skills \
+  --ticket ../../webteam-agents/trial/discourse-readme.ticket.json --approve
+```
+
+It prints the proposal the requester would get, and what approving would push, in dry run. `bun run scripts/route-ticket.ts --graph ../../webteam-agents/data "ticket text"` shows which repository a ticket routes to.
 
 ## Adding New Commands
 

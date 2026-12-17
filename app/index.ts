@@ -10,7 +10,7 @@ import { ChatCommandService } from "./services/chatCommands";
 import multer from "multer";
 import { homeRouter } from "./routes/index";
 import promBundle from "express-prom-bundle";
-import { createAgentsService } from "./services/agents";
+import { createAgents } from "./services/agents";
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -29,10 +29,11 @@ async function startServer(): Promise<void> {
 
   app.use(helmet());
   app.use(cors());
-  // GitHub signs the exact bytes it sends, so its webhook keeps the raw body.
-  // Parsed first, the JSON parser below then leaves it alone.
+  // GitHub and the agents' worker sign the exact bytes they send, so their
+  // webhooks keep the raw body. Parsed first, the JSON parser below then
+  // leaves it alone.
   app.use(
-    "/webhooks/github-app",
+    ["/webhooks/github-app", "/webhooks/agent-jobs"],
     express.raw({ type: "*/*", limit: "5mb" }),
   );
   app.use(express.json());
@@ -64,7 +65,9 @@ async function startServer(): Promise<void> {
   );
 
   app.locals.mattermostService = mattermostService;
-  app.locals.agents = createAgentsService(config.agents, mattermostService);
+  const agents = createAgents(config.agents, mattermostService);
+  app.locals.agents = agents?.reviews ?? null;
+  app.locals.skills = agents?.skills ?? null;
 
   app.use("/webhooks", webhooksRouter);
   app.use("/hubot", webhooksRouter); // For legacy support

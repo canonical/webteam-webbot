@@ -11,6 +11,39 @@ import type {
   ModelClient,
 } from "../../services/agents/openrouter";
 import { resolveAgentsConfig, type AgentsConfig } from "../../services/agents/config";
+import type { Ticket } from "../../services/agents/jira";
+import type { SkillFiles } from "../../services/agents/skills/registry";
+
+export function ticket(overrides: Partial<Ticket> = {}): Ticket {
+  return {
+    key: "WD-123",
+    url: "https://example.atlassian.net/browse/WD-123",
+    summary: "Fix the broken footer link",
+    description: "The footer link on https://example.com/about goes nowhere.",
+    type: "Bug",
+    status: "To Do",
+    statusCategory: "new",
+    labels: [],
+    components: [],
+    comments: [],
+    links: [],
+    ...overrides,
+  };
+}
+
+// A skills repository held in memory.
+export class MemoryFiles implements SkillFiles {
+  constructor(private files: Record<string, string>) {}
+  async list() {
+    return Object.keys(this.files);
+  }
+  async read(file: string) {
+    return this.files[file] ?? null;
+  }
+  describe() {
+    return "memory";
+  }
+}
 
 export function testConfig(overrides: AgentsConfig = {}) {
   return resolveAgentsConfig({
@@ -40,7 +73,7 @@ export function addedPatch(content: string): string {
 export class FakeGitHub implements GitHubClient {
   files: Record<string, string>;
   headSha = "sha-0";
-  commits: { branch: string; parent: string; files: Record<string, string>; message: string }[] = [];
+  commits: { branch: string; parent: string; files: Record<string, string | null>; message: string }[] = [];
   reviews: { commit_id: string; body: string; comments: ReviewComment[] }[] = [];
   comments: { id: number; body: string; appId: number | null }[] = [];
   reactions: { commentId: number; content: string }[] = [];
@@ -136,16 +169,55 @@ export class FakeGitHub implements GitHubClient {
     _r: string,
     branch: string,
     parentSha: string,
-    files: Record<string, string>,
+    files: Record<string, string | null>,
     message: string,
   ) {
-    if (parentSha !== this.headSha) {
+    const head = this.branches[branch] ?? this.headSha;
+    if (parentSha !== head) {
       throw new Error("branch moved");
     }
     this.commits.push({ branch, parent: parentSha, files, message });
-    Object.assign(this.files, files);
-    this.headSha = `sha-${this.commits.length}`;
-    return this.headSha;
+    for (const [path, content] of Object.entries(files)) {
+      if (content === null) delete this.files[path];
+      else this.files[path] = content;
+    }
+    const sha = `sha-${this.commits.length}`;
+    if (branch in this.branches) this.branches[branch] = sha;
+    else this.headSha = sha;
+    return sha;
+  }
+
+  repoInfo = { full_name: "canonical/example", private: false, default_branch: "main", archived: false };
+  tree: string[] = [];
+  branches: Record<string, string> = {};
+  pulls: { title: string; body: string; head: string; base: string; draft: boolean }[] = [];
+
+  async getRepo() {
+    return this.repoInfo;
+  }
+
+  async listTree() {
+    return this.tree;
+  }
+
+  async getBranchSha(_o: string, _r: string, branch: string) {
+    if (branch === this.repoInfo.default_branch) return this.headSha;
+    return this.branches[branch] ?? null;
+  }
+
+  async createBranch(_o: string, _r: string, branch: string, sha: string) {
+    if (branch in this.branches) throw new Error("Reference already exists");
+    this.branches[branch] = sha;
+  }
+
+  async createPull(
+    _o: string,
+    _r: string,
+    pull: { title: string; body: string; head: string; base: string; draft: boolean },
+  ) {
+    this.pulls.push(pull);
+    const number = 100 + this.pulls.length;
+    return { number, html_url: `https://github.com/canonical/example/pull/${number}` };
   }
 }
 

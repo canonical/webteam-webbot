@@ -40,6 +40,53 @@ export interface AgentsConfig {
   // GitHub logins mapped to Mattermost usernames, for people whose commit
   // email is private.
   github_to_mattermost?: Record<string, string>;
+
+  // The repository graph from webteam-agents' indexer: a local folder for a
+  // trial, or the repository it's published in, read through the GitHub
+  // App.
+  graph?: GraphOrSkillsSource & { path?: string };
+  // Skills (folders with SKILL.md and skill.yaml), e.g. web-eng-skills.
+  skills?: GraphOrSkillsSource;
+  // The model that breaks ties when the graph can't pick a repository.
+  routing_model?: string;
+  // webteam-agents' worker service, which makes changes in a sandbox.
+  worker?: {
+    url: string;
+    // Shared with the worker; it signs its callbacks with it too.
+    secret: string;
+    // Where the worker reports a finished job: this bot's
+    // /webhooks/agent-jobs.
+    callback_url: string;
+  };
+  // A Jira service account, for reading tickets. Webbot never changes them.
+  jira?: {
+    site: string;
+    email: string;
+    api_token: string;
+    // Jira automations send this in the X-Webbot-Token header.
+    webhook_token: string;
+  };
+  // Jira account IDs or emails mapped to Mattermost usernames, for people
+  // whose Jira email is hidden.
+  jira_to_mattermost?: Record<string, string>;
+  // Mattermost usernames who may resume the agents and reload the graph
+  // and skills. Anyone may pause them: it's the kill switch.
+  admins?: string[];
+  // A channel that gets a line for every job and review, for oversight.
+  audit_channel_id?: string;
+  // Model spend across reviews and jobs, per day, before new work is
+  // refused.
+  max_daily_cost_usd?: number;
+  // How long a change waits for its requester's yes.
+  approval_hours?: number;
+}
+
+export interface GraphOrSkillsSource {
+  dir?: string;
+  // owner/name
+  repo?: string;
+  ref?: string;
+  refresh_minutes?: number;
 }
 
 export const DEFAULT_MODELS: Record<string, string> = {
@@ -93,6 +140,39 @@ export interface ResolvedAgentsConfig {
   notifyAuthors: boolean;
   emailDomains: string[];
   githubToMattermost: Record<string, string>;
+  graph?: ResolvedSource & { path: string };
+  skills?: ResolvedSource;
+  routingModel: string;
+  worker?: { url: string; secret: string; callbackUrl: string };
+  jira?: { site: string; email: string; apiToken: string; webhookToken: string };
+  jiraToMattermost: Record<string, string>;
+  admins: string[];
+  auditChannelId?: string;
+  maxDailyCostUsd: number;
+  approvalHours: number;
+}
+
+export interface ResolvedSource {
+  dir?: string;
+  repo?: { owner: string; name: string };
+  ref: string;
+  refreshMinutes: number;
+}
+
+function resolveSource(raw: GraphOrSkillsSource | undefined, what: string) {
+  if (!raw || (!raw.dir && !raw.repo)) return undefined;
+  let repo;
+  if (raw.repo) {
+    const [owner, name] = raw.repo.split("/");
+    if (!owner || !name) throw new Error(`${what}.repo must be owner/name`);
+    repo = { owner, name };
+  }
+  return {
+    dir: raw.dir,
+    repo,
+    ref: raw.ref ?? "main",
+    refreshMinutes: raw.refresh_minutes ?? 60,
+  };
 }
 
 export function resolveAgentsConfig(
@@ -120,6 +200,13 @@ export function resolveAgentsConfig(
 
   const app = config.github_app;
   const router = config.openrouter;
+  const routingModel = config.routing_model ?? "haiku";
+  if (!models[routingModel]) {
+    throw new Error(`Unknown routing model ${routingModel}`);
+  }
+  const graph = resolveSource(config.graph, "graph");
+  const worker = config.worker;
+  const jira = config.jira;
 
   return {
     enabled: config.enabled === true,
@@ -151,6 +238,27 @@ export function resolveAgentsConfig(
     notifyAuthors: config.notify_authors !== false,
     emailDomains: config.email_domains ?? ["canonical.com"],
     githubToMattermost: config.github_to_mattermost ?? {},
+    graph: graph && { ...graph, path: config.graph?.path ?? "data" },
+    skills: resolveSource(config.skills, "skills"),
+    routingModel,
+    worker:
+      worker?.url && worker.secret && worker.callback_url
+        ? { url: worker.url, secret: worker.secret, callbackUrl: worker.callback_url }
+        : undefined,
+    jira:
+      jira?.site && jira.email && jira.api_token && jira.webhook_token
+        ? {
+            site: jira.site,
+            email: jira.email,
+            apiToken: jira.api_token,
+            webhookToken: jira.webhook_token,
+          }
+        : undefined,
+    jiraToMattermost: config.jira_to_mattermost ?? {},
+    admins: config.admins ?? [],
+    auditChannelId: config.audit_channel_id || undefined,
+    maxDailyCostUsd: config.max_daily_cost_usd ?? 25,
+    approvalHours: config.approval_hours ?? 72,
   };
 }
 

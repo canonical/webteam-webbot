@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import type { ResolvedAgentsConfig } from "./config";
+import type { AgentControls } from "./controls";
 import type { GitHubClient } from "./github";
 import type { ModelClient } from "./openrouter";
 import { helpText, parseCommand, parseReviewArgs } from "./commands";
@@ -32,6 +33,8 @@ export interface AgentsDeps {
   models: ModelClient;
   mattermost: MattermostPort;
   logger: Logger;
+  // Pause and the daily budget, shared with skills.
+  controls?: AgentControls;
 }
 
 // Where the result of a review goes, besides the pull request.
@@ -292,6 +295,18 @@ export class AgentsService {
       : "A review of that pull request is already running.";
   }
 
+  // Starts a preset, e.g. on a pull request a skill just opened. False when
+  // the preset is unknown or a review is already running.
+  startPreset(
+    github: GitHubClient,
+    ref: PullRef,
+    preset: string,
+    askedBy: string,
+  ): boolean {
+    const parsed = parseReviewArgs([preset], this.config);
+    return parsed.kind === "review" && this.start(github, ref, parsed.request, askedBy);
+  }
+
   // Queues a review. False when one is already running for the pull request.
   start(
     github: GitHubClient,
@@ -313,7 +328,17 @@ export class AgentsService {
     askedBy: string,
     replyTo: ReplyTo,
   ): Promise<void> {
-    const { logger, mattermost, config } = this.deps;
+    const { logger, mattermost, config, controls } = this.deps;
+    const refusal = controls?.refusal();
+    if (refusal) {
+      await this.comment(github, ref, `I did not start the review: ${refusal}`);
+      if (replyTo.mattermostChannelId) {
+        await mattermost
+          .sendMessage(replyTo.mattermostChannelId, refusal, replyTo.mattermostRootId)
+          .catch((error) => logger.error("Mattermost reply failed", error));
+      }
+      return;
+    }
     const statusId = await this.comment(
       github,
       ref,
@@ -336,6 +361,10 @@ export class AgentsService {
         { github, models: this.deps.models, config, logger, progress },
         ref,
         request,
+      );
+      controls?.addCost(outcome.costUsd);
+      await controls?.record(
+        `🔍 Reviewed ${ref.owner}/${ref.repo}#${ref.number} for ${askedBy}: $${outcome.costUsd.toFixed(2)}`,
       );
       const summary = summaryComment(outcome, askedBy);
       if (statusId !== undefined) {
